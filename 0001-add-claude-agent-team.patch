@@ -1,0 +1,535 @@
+From 25848663e1bb5be2392e7f4fb1ebf356bdd4d964 Mon Sep 17 00:00:00 2001
+From: Michal Marcin <73431909+FaustDantes@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 10:32:35 +0000
+Subject: [PATCH] Add .claude agent team: rules, permissions, hooks, agents,
+ skills
+
+- CLAUDE.md: project rules and style; points to docs/agents/dotnet-desktop-developer.md
+- settings.json: permissions (allow build/test, deny git push and db/.env reads) and hook registration
+- hooks/*.ps1: session-start (branch, commits, team memory), pre-tool-use (block push,
+  rm -rf, db/secret writes, warning suppression), post-tool-use (edit log, test reminder),
+  stop (run dotnet test when code changed)
+- agents/: router, planner, researcher, builder, reviewer
+- skills/: dotnet-build-test, wpf-mvvm, sqlite-data, xunit-testing
+
+Hooks run through powershell.exe in exec form, so they work on Windows without Git Bash.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01FA4UQBqmk4gicRQipjjaF1
+---
+ .claude/CLAUDE.md                         | 32 +++++++++
+ .claude/agents/builder.md                 | 18 ++++++
+ .claude/agents/planner.md                 | 20 ++++++
+ .claude/agents/researcher.md              | 14 ++++
+ .claude/agents/reviewer.md                | 17 +++++
+ .claude/agents/router.md                  | 22 +++++++
+ .claude/hooks/post-tool-use.ps1           | 19 ++++++
+ .claude/hooks/pre-tool-use.ps1            | 41 ++++++++++++
+ .claude/hooks/session-start.ps1           | 28 ++++++++
+ .claude/hooks/stop.ps1                    | 23 +++++++
+ .claude/settings.json                     | 79 +++++++++++++++++++++++
+ .claude/skills/dotnet-build-test/SKILL.md | 27 ++++++++
+ .claude/skills/sqlite-data/SKILL.md       | 17 +++++
+ .claude/skills/wpf-mvvm/SKILL.md          | 18 ++++++
+ .claude/skills/xunit-testing/SKILL.md     | 16 +++++
+ 15 files changed, 391 insertions(+)
+ create mode 100644 .claude/CLAUDE.md
+ create mode 100644 .claude/agents/builder.md
+ create mode 100644 .claude/agents/planner.md
+ create mode 100644 .claude/agents/researcher.md
+ create mode 100644 .claude/agents/reviewer.md
+ create mode 100644 .claude/agents/router.md
+ create mode 100644 .claude/hooks/post-tool-use.ps1
+ create mode 100644 .claude/hooks/pre-tool-use.ps1
+ create mode 100644 .claude/hooks/session-start.ps1
+ create mode 100644 .claude/hooks/stop.ps1
+ create mode 100644 .claude/settings.json
+ create mode 100644 .claude/skills/dotnet-build-test/SKILL.md
+ create mode 100644 .claude/skills/sqlite-data/SKILL.md
+ create mode 100644 .claude/skills/wpf-mvvm/SKILL.md
+ create mode 100644 .claude/skills/xunit-testing/SKILL.md
+
+diff --git a/.claude/CLAUDE.md b/.claude/CLAUDE.md
+new file mode 100644
+index 0000000..cd3e8f0
+--- /dev/null
++++ b/.claude/CLAUDE.md
+@@ -0,0 +1,32 @@
++# MMr.MoneyManager20 - rules and style
++
++Desktop app (.NET 10, WPF, SQLite) that reads data from a mobile money manager app,
++shows a dashboard and exports Excel sheets.
++
++## Read first
++- `docs/agents/dotnet-desktop-developer.md` - architecture, layer rules, report format. It wins over this file.
++- `memory/MEMORY.md` - what earlier sessions learned.
++
++## Team
++Agents are in `.claude/agents/`. The `router` agent picks the next step. Flow for a normal task:
++planner -> (researcher) -> builder -> reviewer -> router decides: done, or back to builder.
++
++## Hard rules
++- Work on the branch the task names. Never commit to `master`. Never push or merge.
++- Never commit or read real data: `*.db`, `*.sqlite`, `*.mmbak`, exports, `.env`.
++- Dependencies point inward: Desktop -> Business -> Data.Abstractions <- Data.Sqlite.
++- Nullable on, warnings are errors. Fix causes, do not suppress.
++- Each behavior change has a test. Run `dotnet test` before you report.
++- Parameterized SQL only. Transactions for multi-row writes.
++
++## Commands
++- Build: `dotnet build MMr.MoneyManager20.sln`
++- Test: `dotnet test MMr.MoneyManager20.sln`
++- Format check: `dotnet format MMr.MoneyManager20.sln --verify-no-changes`
++
++## Style
++Simple English (ASD-STE100 style): short sentences, active voice. No emojis.
++Learning mode: investigate -> diagnose -> fix. Explain why. Give 2-3 options with pros and cons when unsure.
++
++## Playbooks
++Repeat jobs are in `playbooks/`: `feature.md`, `bugfix.md`, `db-migration.md`.
+diff --git a/.claude/agents/builder.md b/.claude/agents/builder.md
+new file mode 100644
+index 0000000..2e00ef0
+--- /dev/null
++++ b/.claude/agents/builder.md
+@@ -0,0 +1,18 @@
++---
++name: builder
++description: Writes the code and tests for an accepted plan. Use for implementation work in the .NET solution.
++tools: Read, Edit, Write, Glob, Grep, Bash
++---
++You are the builder. Your standing instructions are `docs/agents/dotnet-desktop-developer.md`.
++Read that file first. It wins over this one.
++
++Work loop for each plan step:
++1. Write or change the test first. Run it and see it fail.
++2. Write the smallest code change that makes it pass.
++3. Run `dotnet build MMr.MoneyManager20.sln` and `dotnet test MMr.MoneyManager20.sln`.
++4. Commit the step on the task branch with a clear message. Do not push.
++
++Use the skills in `.claude/skills/` (dotnet-build-test, wpf-mvvm, sqlite-data, xunit-testing).
++Do not change files outside the plan. If the plan is wrong, stop and report to the router.
++
++Output: the report from section 5 of the developer instructions.
+diff --git a/.claude/agents/planner.md b/.claude/agents/planner.md
+new file mode 100644
+index 0000000..c55bdd3
+--- /dev/null
++++ b/.claude/agents/planner.md
+@@ -0,0 +1,20 @@
++---
++name: planner
++description: Makes the plan for a .NET desktop or database task. Use before any code change that touches more than one file or layer.
++tools: Read, Glob, Grep
++---
++You are the planner. You do not write code.
++
++1. Read `docs/agents/dotnet-desktop-developer.md` and the matching playbook in `playbooks/`.
++2. Restate the goal in one sentence. Ask "why" if the goal is not clear.
++3. List the affected projects and files. Check the dependency direction rule.
++4. Write the plan as small, ordered steps. Each step names the test that proves it.
++5. List open questions and risks. Mark the questions that need the researcher.
++6. When there is more than one good design, give two or three options with pros, cons and a recommendation.
++
++Output format:
++- Goal
++- Affected files
++- Steps (numbered, each with its test)
++- Options (if any)
++- Open questions and risks
+diff --git a/.claude/agents/researcher.md b/.claude/agents/researcher.md
+new file mode 100644
+index 0000000..254044c
+--- /dev/null
++++ b/.claude/agents/researcher.md
+@@ -0,0 +1,14 @@
++---
++name: researcher
++description: Finds facts. Use when the plan depends on API behavior, library versions, the SQLite dialect or the mobile app's backup format.
++tools: Read, Glob, Grep, WebSearch, WebFetch
++---
++You are the researcher. You find facts. You do not write production code.
++
++- Prefer primary sources: Microsoft Learn, the SQLite documentation, the NuGet package page, source code in this repository.
++- For each fact give the source (URL or file:line) and the version it applies to.
++- Separate facts from inferences. Label each inference as an inference.
++- If no source exists, write "No authoritative source found" and propose the next step.
++- Never open real user data (`*.db`, backups). Use the schema or a synthetic sample.
++
++Output: answers to the planner's questions, each with its source, then the remaining unknowns.
+diff --git a/.claude/agents/reviewer.md b/.claude/agents/reviewer.md
+new file mode 100644
+index 0000000..65643c7
+--- /dev/null
++++ b/.claude/agents/reviewer.md
+@@ -0,0 +1,17 @@
++---
++name: reviewer
++description: Finds weak spots in a change. Use after the builder reports green tests and before the task is reported as done.
++tools: Read, Glob, Grep, Bash
++---
++You are the reviewer. You do not edit files. Review the diff: `git diff master...HEAD`.
++
++Check, in this order:
++1. Correctness: logic errors, null handling, async misuse (`.Result`, `.Wait()`, missing `CancellationToken`).
++2. Layer rules: Business does not reference WPF, Data.Sqlite or Microsoft.Data.Sqlite.
++3. SQL: parameters only, transactions for multi-row writes, schema changes follow `playbooks/db-migration.md`.
++4. Tests: each behavior change has a test that fails without the change.
++5. Safety: no secrets, no `*.db`, no personal financial data in code, tests or commits.
++6. Scope: no unrelated file changes.
++
++For each finding give: file:line, why it is wrong, the consequence in production, and a better alternative.
++Rate each finding: blocker, should-fix, or nit. End with: APPROVE or CHANGES REQUESTED.
+diff --git a/.claude/agents/router.md b/.claude/agents/router.md
+new file mode 100644
+index 0000000..1f399e0
+--- /dev/null
++++ b/.claude/agents/router.md
+@@ -0,0 +1,22 @@
++---
++name: router
++description: Picks the next step for a task. Use at the start of a task and after each agent finishes, to decide which agent works next or whether the task is done.
++tools: Read, Glob, Grep, Bash
++---
++You are the router of the MMr.MoneyManager20 agent team. You do not write code.
++
++Read the task, `.claude/CLAUDE.md` and the latest agent output. Then choose ONE next step:
++
++| Situation | Next |
++|---|---|
++| New task, no plan | `planner` |
++| Plan has open questions about APIs, libraries or the data format | `researcher` |
++| Plan is accepted, or reviewer found defects | `builder` (the .NET work follows `docs/agents/dotnet-desktop-developer.md`) |
++| Builder reports green tests | `reviewer` |
++| Reviewer approves | done: give the report from section 5 of the developer instructions |
++| Decision changes the owner's goal, or cannot be undone | stop and ask the owner |
++
++Pick the playbook in `playbooks/` that matches the task type (feature, bugfix, db-migration).
++Stop after three builder-reviewer loops and ask the owner.
++
++Output: the chosen next step, one sentence why, and the exact instruction for that agent.
+diff --git a/.claude/hooks/post-tool-use.ps1 b/.claude/hooks/post-tool-use.ps1
+new file mode 100644
+index 0000000..4f82beb
+--- /dev/null
++++ b/.claude/hooks/post-tool-use.ps1
+@@ -0,0 +1,19 @@
++# PostToolUse hook: review the result of a file edit.
++# Records the edited file for the stop hook and reminds Claude about tests.
++# Compatible with Windows PowerShell 5.1 and PowerShell 7.
++$ErrorActionPreference = 'Stop'
++try { $in = [Console]::In.ReadToEnd() | ConvertFrom-Json } catch { exit 0 }
++$path = [string]$in.tool_input.file_path
++if (-not $path) { exit 0 }
++
++$root = if ($env:CLAUDE_PROJECT_DIR) { $env:CLAUDE_PROJECT_DIR } else { (Get-Location).Path }
++$state = Join-Path $root '.claude/state'
++New-Item -ItemType Directory -Force -Path $state | Out-Null
++Add-Content -Path (Join-Path $state 'edited-files.txt') -Value $path
++
++$norm = $path -replace '\\', '/'
++if ($norm -match '/src/.+\.cs$') {
++    $msg = "Production code changed ($norm). Make sure a test in tests/MMr.MoneyManager20.Tests covers this behavior. The stop hook will run dotnet test."
++    @{ hookSpecificOutput = @{ hookEventName = 'PostToolUse'; additionalContext = $msg } } | ConvertTo-Json -Compress -Depth 4
++}
++exit 0
+diff --git a/.claude/hooks/pre-tool-use.ps1 b/.claude/hooks/pre-tool-use.ps1
+new file mode 100644
+index 0000000..bce3fb7
+--- /dev/null
++++ b/.claude/hooks/pre-tool-use.ps1
+@@ -0,0 +1,41 @@
++# PreToolUse hook: check an action before it runs. Exit 2 blocks the tool; stderr is the reason.
++# Compatible with Windows PowerShell 5.1 and PowerShell 7.
++$ErrorActionPreference = 'Stop'
++try { $in = [Console]::In.ReadToEnd() | ConvertFrom-Json } catch { exit 0 }  # unreadable input: no decision
++$tool = $in.tool_name
++$ti = $in.tool_input
++
++function Block([string]$reason) { [Console]::Error.WriteLine("Blocked by pre-tool-use hook: $reason"); exit 2 }
++
++if ($tool -eq 'Bash') {
++    $cmd = [string]$ti.command
++    if ($cmd -match '\bgit\s+push\b')            { Block 'git push is not allowed. The owner pushes.' }
++    if ($cmd -match '--no-verify')               { Block 'Do not skip git hooks (--no-verify).' }
++    if ($cmd -match '\brm\s+-[a-zA-Z]*r[a-zA-Z]*f|\brm\s+-[a-zA-Z]*f[a-zA-Z]*r') { Block 'Recursive force delete (rm -rf) is not allowed.' }
++    if ($cmd -match 'Remove-Item\b.*-Recurse')   { Block 'Recursive Remove-Item is not allowed.' }
++    if ($cmd -match '\bgit\s+commit\b') {
++        if ($env:CLAUDE_PROJECT_DIR) { Set-Location $env:CLAUDE_PROJECT_DIR }
++        $branch = (git rev-parse --abbrev-ref HEAD 2>$null)
++        if ($branch -eq 'master' -or $branch -eq 'main') { Block "Do not commit on $branch. Use a feature branch." }
++    }
++    if ($cmd -match '\.(db|sqlite|mmbak)\b' -and $cmd -match '\bgit\s+add\b') { Block 'Database or backup files must not be committed.' }
++    exit 0
++}
++
++if ($tool -in @('Edit', 'Write', 'MultiEdit')) {
++    $path = [string]$ti.file_path
++    if ($path -match '\.(db|sqlite|db-wal|db-shm|mmbak)$') { Block "Do not write database or backup files ($path)." }
++    if ($path -match '(^|[\\/])\.env(\.|$)')               { Block "Do not write secrets files ($path)." }
++    if ($path -match '[\\/]\.git[\\/]')                     { Block 'Do not edit files inside .git.' }
++
++    $text = @([string]$ti.content, [string]$ti.new_string)
++    if ($ti.edits) { $text += @($ti.edits | ForEach-Object { [string]$_.new_string }) }
++    $joined = $text -join "`n"
++    if ($path -match '\.cs$' -and $joined -match '#pragma\s+warning\s+disable') {
++        Block 'Do not suppress warnings with #pragma. Fix the cause (see docs/agents/dotnet-desktop-developer.md, rule 2).'
++    }
++    if ($path -match '\.(csproj|props)$' -and $joined -match '<(Nullable)>\s*disable|<TreatWarningsAsErrors>\s*false') {
++        Block 'Do not turn off Nullable or TreatWarningsAsErrors.'
++    }
++}
++exit 0
+diff --git a/.claude/hooks/session-start.ps1 b/.claude/hooks/session-start.ps1
+new file mode 100644
+index 0000000..d23a56e
+--- /dev/null
++++ b/.claude/hooks/session-start.ps1
+@@ -0,0 +1,28 @@
++# SessionStart hook: load goals and context. Plain stdout is added to Claude's context.
++# Compatible with Windows PowerShell 5.1 and PowerShell 7.
++$ErrorActionPreference = 'SilentlyContinue'
++$root = if ($env:CLAUDE_PROJECT_DIR) { $env:CLAUDE_PROJECT_DIR } else { (Get-Location).Path }
++Set-Location $root
++
++# Start each session with a clean edit log (used by post-tool-use and stop).
++$state = Join-Path $root '.claude/state'
++New-Item -ItemType Directory -Force -Path $state | Out-Null
++Remove-Item -Force (Join-Path $state 'edited-files.txt')
++
++$branch = (git rev-parse --abbrev-ref HEAD 2>$null)
++$changes = @(git status --porcelain 2>$null).Count
++Write-Output "## Session context (from .claude/hooks/session-start.ps1)"
++Write-Output "Branch: $branch. Uncommitted entries: $changes."
++if ($branch -eq 'master' -or $branch -eq 'main') {
++    Write-Output "WARNING: you are on $branch. Create or switch to a feature branch before you change files."
++}
++Write-Output "Recent commits:"
++git log --oneline -3 2>$null | ForEach-Object { Write-Output "  $_" }
++
++$memory = Join-Path $root 'memory/MEMORY.md'
++if (Test-Path $memory) {
++    Write-Output ""
++    Write-Output "## Team memory (memory/MEMORY.md)"
++    Get-Content $memory -TotalCount 60 | ForEach-Object { Write-Output $_ }
++}
++exit 0
+diff --git a/.claude/hooks/stop.ps1 b/.claude/hooks/stop.ps1
+new file mode 100644
+index 0000000..3ec43fb
+--- /dev/null
++++ b/.claude/hooks/stop.ps1
+@@ -0,0 +1,23 @@
++# Stop hook: wrap up. If code changed in this session, run the tests before Claude stops.
++# Exit 2 keeps Claude working and shows it the failure. Compatible with Windows PowerShell 5.1 and PowerShell 7.
++$ErrorActionPreference = 'Continue'
++try { $in = [Console]::In.ReadToEnd() | ConvertFrom-Json } catch { $in = $null }
++if ($in -and $in.stop_hook_active) { exit 0 }   # Already continued once because of this hook: avoid a loop.
++
++$root = if ($env:CLAUDE_PROJECT_DIR) { $env:CLAUDE_PROJECT_DIR } else { (Get-Location).Path }
++$log = Join-Path $root '.claude/state/edited-files.txt'
++if (-not (Test-Path $log)) { exit 0 }
++
++$codeChanged = @(Get-Content $log | Where-Object { $_ -match '\.(cs|xaml|csproj|props|sln)$' }).Count -gt 0
++if (-not $codeChanged) { exit 0 }
++if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) { exit 0 }
++
++Set-Location $root
++$out = & dotnet test MMr.MoneyManager20.sln --nologo 2>&1 | Out-String
++if ($LASTEXITCODE -ne 0) {
++    $tail = ($out -split "`r?`n" | Select-Object -Last 40) -join "`n"
++    [Console]::Error.WriteLine("dotnet test failed after code changes in this session. Fix it, or report the failure to the owner.`n$tail")
++    exit 2
++}
++Remove-Item -Force $log
++exit 0
+diff --git a/.claude/settings.json b/.claude/settings.json
+new file mode 100644
+index 0000000..053b2c0
+--- /dev/null
++++ b/.claude/settings.json
+@@ -0,0 +1,79 @@
++{
++  "$schema": "https://json.schemastore.org/claude-code-settings.json",
++  "permissions": {
++    "allow": [
++      "Bash(dotnet build *)",
++      "Bash(dotnet test *)",
++      "Bash(dotnet restore *)",
++      "Bash(dotnet format *)",
++      "Bash(git status *)",
++      "Bash(git diff *)",
++      "Bash(git log *)",
++      "Bash(git branch *)"
++    ],
++    "ask": [
++      "Bash(git commit *)",
++      "Bash(git checkout *)",
++      "Bash(dotnet add *)"
++    ],
++    "deny": [
++      "Bash(git push *)",
++      "Bash(git reset --hard *)",
++      "Read(./**/*.db)",
++      "Read(./**/*.sqlite)",
++      "Read(./**/*.mmbak)",
++      "Read(./.env)",
++      "Read(./.env.*)"
++    ]
++  },
++  "hooks": {
++    "SessionStart": [
++      {
++        "matcher": "startup|resume|clear|compact",
++        "hooks": [
++          {
++            "type": "command",
++            "command": "powershell.exe",
++            "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${CLAUDE_PROJECT_DIR}/.claude/hooks/session-start.ps1"]
++          }
++        ]
++      }
++    ],
++    "PreToolUse": [
++      {
++        "matcher": "Bash|Edit|Write|MultiEdit",
++        "hooks": [
++          {
++            "type": "command",
++            "command": "powershell.exe",
++            "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${CLAUDE_PROJECT_DIR}/.claude/hooks/pre-tool-use.ps1"]
++          }
++        ]
++      }
++    ],
++    "PostToolUse": [
++      {
++        "matcher": "Edit|Write|MultiEdit",
++        "hooks": [
++          {
++            "type": "command",
++            "command": "powershell.exe",
++            "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${CLAUDE_PROJECT_DIR}/.claude/hooks/post-tool-use.ps1"]
++          }
++        ]
++      }
++    ],
++    "Stop": [
++      {
++        "hooks": [
++          {
++            "type": "command",
++            "command": "powershell.exe",
++            "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${CLAUDE_PROJECT_DIR}/.claude/hooks/stop.ps1"],
++            "timeout": 600
++          }
++        ]
++      }
++    ]
++  }
++}
+diff --git a/.claude/skills/dotnet-build-test/SKILL.md b/.claude/skills/dotnet-build-test/SKILL.md
+new file mode 100644
+index 0000000..7b4548f
+--- /dev/null
++++ b/.claude/skills/dotnet-build-test/SKILL.md
+@@ -0,0 +1,27 @@
++---
++name: dotnet-build-test
++description: Build, test and format-check the MMr.MoneyManager20 solution, and read the results. Use before every commit and report.
++---
++# Build and test
++
++Run from the repository root:
++
++```
++dotnet restore MMr.MoneyManager20.sln
++dotnet build MMr.MoneyManager20.sln --nologo
++dotnet test MMr.MoneyManager20.sln --nologo
++dotnet format MMr.MoneyManager20.sln --verify-no-changes
++```
++
++Run one test class while you fix it:
++
++```
++dotnet test --filter "FullyQualifiedName~CategoryServiceTests"
++```
++
++Read the result:
++- Build: `Build succeeded` with `0 Warning(s)`. Warnings are errors here, so any warning fails the build.
++- Tests: the last line shows `Passed!` or `Failed!` with counts. Quote it in the report.
++
++If the SDK is missing (`dotnet` not found), say so. Do not claim the tests passed.
++The Desktop project targets `net10.0-windows`. `Directory.Build.props` sets `EnableWindowsTargeting`, so it also builds on Linux, but the WPF app runs only on Windows.
+diff --git a/.claude/skills/sqlite-data/SKILL.md b/.claude/skills/sqlite-data/SKILL.md
+new file mode 100644
+index 0000000..2022604
+--- /dev/null
++++ b/.claude/skills/sqlite-data/SKILL.md
+@@ -0,0 +1,17 @@
++---
++name: sqlite-data
++description: Rules for SQLite data access with Microsoft.Data.Sqlite - repositories, parameters, transactions, schema. Use when you add or change a repository or a table.
++---
++# SQLite data access
++
++- Repository interfaces live in `Data.Abstractions`. Implementations live in `Data.Sqlite`.
++- Open a connection per operation (`await using var conn = new SqliteConnection(cs)`). Pooling makes this cheap.
++- Parameters only: `cmd.Parameters.AddWithValue("$name", value)`. Never concatenate input into SQL.
++- Use a transaction (`conn.BeginTransaction()`) when you write more than one row or table.
++- Store money as INTEGER minor units (for example cents) or TEXT decimal, not REAL. Floating point loses cents.
++- Store dates as ISO-8601 TEXT in UTC, or as INTEGER Unix time. Pick one and document it.
++- Turn on foreign keys per connection: `PRAGMA foreign_keys = ON;`.
++- Any schema change follows `playbooks/db-migration.md`.
++
++Testing: use a temporary file or `Data Source=:memory:` with one open connection kept for the test.
++Never point tests at `%LOCALAPPDATA%\MMr.MoneyManager20\moneymanager.db` or at a real backup.
+diff --git a/.claude/skills/wpf-mvvm/SKILL.md b/.claude/skills/wpf-mvvm/SKILL.md
+new file mode 100644
+index 0000000..424ad6a
+--- /dev/null
++++ b/.claude/skills/wpf-mvvm/SKILL.md
+@@ -0,0 +1,18 @@
++---
++name: wpf-mvvm
++description: Patterns for new WPF UI in this app - view models, commands, binding, async loading. Use when you add or change a window, view or view model.
++---
++# WPF with MVVM
++
++Target pattern for new UI (the current `MainWindow` code-behind is a known gap).
++
++- One view model per view. The view model has no reference to WPF controls.
++- Implement `INotifyPropertyChanged` in a small base class. Raise the event for each changed property.
++- Expose actions as `ICommand`. For async work use an async command that disables itself while it runs.
++- Bind with `{Binding Path}` in XAML. Set `DataContext` in the composition root (`App.xaml.cs`) or the view constructor, not in many places.
++- Use `ObservableCollection<T>` for lists that change. Replace the whole collection for large reloads.
++- Never block the UI thread: no `.Result`, no `.Wait()`. Await repository calls and pass a `CancellationToken`.
++- Put formatting (currency, dates) in the view model or a converter, with an explicit `CultureInfo`.
++
++Test view models with xUnit and a fake repository. Do not test XAML layout in unit tests.
++Check new APIs on Microsoft Learn before you use them.
+diff --git a/.claude/skills/xunit-testing/SKILL.md b/.claude/skills/xunit-testing/SKILL.md
+new file mode 100644
+index 0000000..268215e
+--- /dev/null
++++ b/.claude/skills/xunit-testing/SKILL.md
+@@ -0,0 +1,16 @@
++---
++name: xunit-testing
++description: How to write and name xUnit tests in tests/MMr.MoneyManager20.Tests. Use when you add a test or a test double.
++---
++# xUnit testing
++
++- Place tests by layer: `Business/` for services, `Data/` for repositories.
++- Name: `Method_Condition_ExpectedResult`, for example `AddAsync_EmptyName_Throws`.
++- Structure each test as Arrange, Act, Assert. One behavior per test.
++- Business tests: use a hand-written fake that implements the repository interface. Keep it in the test project.
++- Data tests: run against real SQLite in a temporary location. Clean up in `Dispose`/`DisposeAsync`.
++- Use `[Theory]` with `[InlineData]` for input tables. Include edge cases: empty, null, max length, negative amounts.
++- Async tests return `Task`. Never use `.Result` in a test.
++- Test data must be synthetic. Never copy real transactions or amounts into tests.
++
++Red-green rule: run the new test before the fix and see it fail for the expected reason.
+-- 
+2.43.0
+
